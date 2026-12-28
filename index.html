@@ -262,13 +262,34 @@
         return p.currentWeek;
       }
 
+      function getStatus(week, key) {
+        const v = (week.stars || {})[key];
+        if (v === true || v === 'star') return 'star';
+        if (v === 'miss') return 'miss';
+        return '';
+      }
+
       function countStars(week) {
-        return Object.values(week.stars || {}).filter(Boolean).length;
+        let c = 0;
+        Object.keys(week.stars || {}).forEach(k => { if (getStatus(week, k) === 'star') c++; });
+        return c;
+      }
+
+      function countMisses(week) {
+        let c = 0;
+        Object.keys(week.stars || {}).forEach(k => { if (getStatus(week, k) === 'miss') c++; });
+        return c;
       }
 
       function countDayStars(week, dayIdx) {
         let c = 0;
-        GOALS.forEach(g => { if (week.stars[`${g.id}_${dayIdx}`]) c++; });
+        GOALS.forEach(g => { if (getStatus(week, `${g.id}_${dayIdx}`) === 'star') c++; });
+        return c;
+      }
+
+      function countDayMisses(week, dayIdx) {
+        let c = 0;
+        GOALS.forEach(g => { if (getStatus(week, `${g.id}_${dayIdx}`) === 'miss') c++; });
         return c;
       }
 
@@ -283,7 +304,7 @@
         return g.soundDynamic ? `تدرّبتُ على (${week.targetSound}) 5 د` : g.title;
       }
 
-      function playChime(earned) {
+      function playChime(status) {
         if (!state.soundOn) return;
         try {
           const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -291,11 +312,24 @@
           const ctx = new AudioCtx();
           const osc = ctx.createOscillator();
           const gain = ctx.createGain();
-          osc.type = earned ? 'triangle' : 'sine';
-          osc.frequency.setValueAtTime(earned ? 587 : 320, ctx.currentTime);
-          if (earned) osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.14);
-          gain.gain.setValueAtTime(0.08, ctx.currentTime);
-          gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
+          if (status === 'star') {
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(587, ctx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.14);
+            gain.gain.setValueAtTime(0.08, ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
+          } else if (status === 'miss') {
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(280, ctx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(220, ctx.currentTime + 0.12);
+            gain.gain.setValueAtTime(0.045, ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
+          } else {
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(360, ctx.currentTime);
+            gain.gain.setValueAtTime(0.03, ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.1);
+          }
           osc.connect(gain); gain.connect(ctx.destination);
           osc.start(); osc.stop(ctx.currentTime + 0.26);
         } catch {}
@@ -332,9 +366,12 @@
         return String(str || '').replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
       }
 
-      function starIcon(earned, sizeClass = 'w-7 h-7') {
-        if (earned) {
+      function starIcon(status, sizeClass = 'w-7 h-7') {
+        if (status === 'star' || status === true) {
           return `<svg class="${sizeClass}" viewBox="0 0 24 24" fill="#f8b810" stroke="#b47b00" stroke-width="1.2"><path d="M12 2l2.9 6.26L22 9.27l-5 4.87L18.18 22 12 18.56 5.82 22 7 14.14l-5-4.87 7.1-1.01L12 2z"/></svg>`;
+        }
+        if (status === 'miss') {
+          return `<svg class="${sizeClass}" viewBox="0 0 24 24" fill="none" stroke="#dc2626" stroke-width="2.6" stroke-linecap="round"><circle cx="12" cy="12" r="9" fill="rgba(220,38,38,0.12)" stroke="#ef4444" stroke-width="1.6"/><path d="M9 9l6 6M15 9l-6 6"/></svg>`;
         }
         return `<svg class="${sizeClass} text-[var(--muted-foreground)] opacity-35" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 2l2.9 6.26L22 9.27l-5 4.87L18.18 22 12 18.56 5.82 22 7 14.14l-5-4.87 7.1-1.01L12 2z"/></svg>`;
       }
@@ -366,25 +403,40 @@
         });
       }
 
-      function toggleStar(goalId, dayIdx, btnEl) {
+      function setTaskStatus(goalId, dayIdx, desiredStatus, btnEl) {
         const w = getActiveWeek();
         const key = `${goalId}_${dayIdx}`;
-        w.stars[key] = !w.stars[key];
-        const earned = w.stars[key];
-        saveState();
-        playChime(earned);
+        const current = getStatus(w, key);
+        let next = '';
+        if (desiredStatus) {
+          // Explicit button tap: tap active button again to clear
+          next = (current === desiredStatus) ? '' : desiredStatus;
+        } else {
+          // Cycle mode (weekly table): empty -> star -> miss -> empty
+          if (current === '') next = 'star';
+          else if (current === 'star') next = 'miss';
+          else next = '';
+        }
 
-        const prevCount = countStars(w);
-        if (earned && (prevCount === 10 || prevCount === 20 || prevCount === 30)) {
-          showToast(prevCount === 30 ? 'مبروك! استحق الجائزة الكبرى 🏆' : `رائع! وصل إلى ${prevCount} نجمة 🎉`);
+        if (next) w.stars[key] = next;
+        else delete w.stars[key];
+
+        saveState();
+        playChime(next);
+
+        const newTotal = countStars(w);
+        if (next === 'star' && (newTotal === 10 || newTotal === 20 || newTotal === 30)) {
+          showToast(newTotal === 30 ? 'مبروك! استحق الجائزة الكبرى 🏆' : `رائع! وصل إلى ${newTotal} نجمة 🎉`);
+        } else if (next === 'miss') {
+          showToast('تم التسجيل: لم يُنجز اليوم');
         }
 
         renderHeader();
         if (activeTab === 'today') renderToday(false);
         else if (activeTab === 'week') renderWeek(false);
-        if (btnEl) {
+        if (next === 'star' && btnEl) {
           const icon = btnEl.querySelector('svg');
-          if (icon && earned) icon.classList.add('star-pop');
+          if (icon) icon.classList.add('star-pop');
         }
       }
 
@@ -397,6 +449,7 @@
 
         const dayPills = DAY_NAMES.map((name, idx) => {
           const c = countDayStars(w, idx);
+          const m = countDayMisses(w, idx);
           const active = idx === selectedDay;
           return `
             <button type="button" data-day="${idx}"
@@ -406,33 +459,53 @@
                   : 'bg-[var(--card)] text-[var(--foreground)] border-[var(--border)]'
               }">
               <span>${name}</span>
-              <span class="mt-0.5 tabular-nums opacity-90">${c}/5 ⭐</span>
+              <span class="mt-0.5 tabular-nums opacity-90">${c}/5 ⭐${m > 0 ? ' • ' + m + '✗' : ''}</span>
             </button>
           `;
         }).join('');
 
         const goalCards = GOALS.map(g => {
           const key = `${g.id}_${selectedDay}`;
-          const earned = Boolean(w.stars[key]);
+          const st = getStatus(w, key);
           const title = goalTitle(g, w);
+          const cardBorder = st === 'star'
+            ? 'border-[#f8b810] bg-[#f8b810]/12'
+            : (st === 'miss' ? 'border-[#ef4444]/60 bg-[#ef4444]/5' : 'border-[var(--border)] bg-[var(--card)]');
+          const badgeChar = st === 'star' ? '✓' : (st === 'miss' ? '✗' : '•');
+          const badgeBg = st === 'miss' ? 'rgba(239,68,68,0.14)' : g.bg;
+          const badgeColor = st === 'miss' ? '#dc2626' : g.color;
           return `
-            <button type="button" data-goal="${g.id}"
-              class="tap-card w-full text-right rounded-2xl border p-3.5 flex items-center justify-between gap-3 cursor-pointer ${
-                earned
-                  ? 'border-[#f8b810] bg-[#f8b810]/12'
-                  : 'border-[var(--border)] bg-[var(--card)]'
-              }">
+            <div class="rounded-2xl border p-3 space-y-2.5 ${cardBorder}">
               <div class="flex items-center gap-3 min-w-0">
-                <div class="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 font-extrabold text-sm" style="background:${g.bg}; color:${g.color};">
-                  ${earned ? '✓' : '•'}
+                <div class="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 font-extrabold text-sm" style="background:${badgeBg}; color:${badgeColor};">
+                  ${badgeChar}
                 </div>
-                <div class="min-w-0">
+                <div class="min-w-0 flex-1">
                   <div class="font-bold text-sm leading-snug">${escapeHtml(title)}</div>
                   <div class="text-xs text-[var(--muted-foreground)] leading-snug">${escapeHtml(g.desc)}</div>
                 </div>
               </div>
-              <div class="shrink-0">${starIcon(earned, 'w-8 h-8')}</div>
-            </button>
+              <div class="grid grid-cols-2 gap-2">
+                <button type="button" data-goal="${g.id}" data-action="star" aria-pressed="${st === 'star' ? 'true' : 'false'}"
+                  class="tap-card py-2 px-2 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer ${
+                    st === 'star'
+                      ? 'border-[#d97706] bg-[#f8b810]/25 text-[#92400e]'
+                      : 'border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:border-[#f8b810]'
+                  }">
+                  ${starIcon(st === 'star' ? 'star' : '', 'w-4 h-4')}
+                  <span>أنجز (نجمة)</span>
+                </button>
+                <button type="button" data-goal="${g.id}" data-action="miss" aria-pressed="${st === 'miss' ? 'true' : 'false'}"
+                  class="tap-card py-2 px-2 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer ${
+                    st === 'miss'
+                      ? 'border-[#dc2626] bg-[#ef4444]/15 text-[#b91c1c]'
+                      : 'border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:border-[#ef4444]'
+                  }">
+                  <span style="color:#dc2626;font-size:14px;line-height:1;">✗</span>
+                  <span>لم يُنجز</span>
+                </button>
+              </div>
+            </div>
           `;
         }).join('');
 
@@ -443,7 +516,10 @@
               <div class="flex items-center justify-between gap-2">
                 <div>
                   <div class="text-xs text-[var(--muted-foreground)]">تقدم أسبوع ${w.number} (${escapeHtml(w.startDate)})</div>
-                  <div class="text-lg font-extrabold tabular-nums">${total} من 35 نجمة</div>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="text-lg font-extrabold tabular-nums">${total} من 35 نجمة</span>
+                    ${countMisses(w) > 0 ? `<span class="text-xs font-bold px-2 py-0.5 rounded-full" style="background:rgba(239,68,68,0.12);color:#dc2626;">✗ ${countMisses(w)} لم يُنجز</span>` : ''}
+                  </div>
                 </div>
                 <span class="text-xs font-bold px-2.5 py-1 rounded-full whitespace-nowrap" style="background:${badge.bg}; color:${badge.color};">${badge.label}</span>
               </div>
@@ -484,8 +560,8 @@
           });
         });
 
-        container.querySelectorAll('[data-goal]').forEach(btn => {
-          btn.addEventListener('click', () => toggleStar(btn.dataset.goal, selectedDay, btn));
+        container.querySelectorAll('[data-goal][data-action]').forEach(btn => {
+          btn.addEventListener('click', () => setTaskStatus(btn.dataset.goal, selectedDay, btn.dataset.action, btn));
         });
 
         const soundSel = document.getElementById('todaySoundSelect');
@@ -510,14 +586,15 @@
           const title = goalTitle(g, w);
           const cells = DAY_NAMES.map((_, d) => {
             const key = `${g.id}_${d}`;
-            const earned = Boolean(w.stars[key]);
+            const st = getStatus(w, key);
+            const cls = st === 'star'
+              ? 'border-[#f8b810] bg-[#f8b810]/15'
+              : (st === 'miss' ? 'border-[#ef4444]/60 bg-[#ef4444]/10' : 'border-dashed border-[var(--border)] bg-[var(--background)]');
             return `
               <td class="p-0.5 text-center">
                 <button type="button" data-g="${g.id}" data-d="${d}"
-                  class="week-cell w-9 h-9 rounded-lg border flex items-center justify-center mx-auto cursor-pointer ${
-                    earned ? 'border-[#f8b810] bg-[#f8b810]/15' : 'border-dashed border-[var(--border)] bg-[var(--background)]'
-                  }">
-                  ${starIcon(earned, 'w-5 h-5')}
+                  class="week-cell w-9 h-9 rounded-lg border flex items-center justify-center mx-auto cursor-pointer ${cls}">
+                  ${starIcon(st, 'w-5 h-5')}
                 </button>
               </td>
             `;
@@ -548,7 +625,11 @@
                   <tbody>${rows}</tbody>
                 </table>
               </div>
-              <div class="text-xs text-[var(--muted-foreground)] text-center pt-1">الأيام: سبت • أحد • إثنين • ثلاثاء • أربعاء • خميس • جمعة</div>
+              <div class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-[var(--muted-foreground)] pt-1.5 border-t border-[var(--border)]">
+                <span>⭐ أنجز</span>
+                <span style="color:#dc2626;">✗ لم يُنجز</span>
+                <span>• اضغط على المربع للتبديل</span>
+              </div>
             </div>
 
             <!-- Weekly Notes -->
@@ -580,7 +661,7 @@
         `;
 
         container.querySelectorAll('.week-cell').forEach(btn => {
-          btn.addEventListener('click', () => toggleStar(btn.dataset.g, Number(btn.dataset.d), btn));
+          btn.addEventListener('click', () => setTaskStatus(btn.dataset.g, Number(btn.dataset.d), null, btn));
         });
 
         document.getElementById('weekNotes').addEventListener('input', (e) => {
@@ -633,7 +714,7 @@
             }).join('')}
 
             <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-3 text-xs text-[var(--muted-foreground)] leading-relaxed">
-              💡 <strong>قاعدة النجاح:</strong> النجمة تُمنح فوراً بعد المجهود والهدوء، ولا تُسحب أبداً بعد منحها.
+              💡 <strong>قاعدة النجاح:</strong> النجمة تُمنح فوراً بعد المجهود والهدوء، وعلامة (✗) للتسجيل والمتابعة مع الأخصائي فقط <strong>ولا تسحب أي نجمة سابقة</strong>.
             </div>
           </div>
         `;
@@ -693,8 +774,8 @@
                   <div class="text-xs text-[var(--muted-foreground)]">${escapeHtml(wk.startDate)}${wk.endDate ? ' ← ' + escapeHtml(wk.endDate) : ''}</div>
                 </div>
                 <div class="text-left">
-                  <div class="font-extrabold text-base tabular-nums" style="color:#d97706;">${total}/35 ⭐</div>
-                  <div class="text-xs font-bold" style="color:${badge.color};">${badge.label}</div>
+                  <div class="font-extrabold text-base tabular-nums" style="color:#b47b00;">${total}/35 ⭐</div>
+                  ${countMisses(wk) > 0 ? `<div class="text-xs font-bold" style="color:#dc2626;">✗ ${countMisses(wk)} لم يُنجز</div>` : `<div class="text-xs font-bold" style="color:${badge.color};">${badge.label}</div>`}
                 </div>
               </div>
               ${wk.notes ? `<div class="text-xs bg-[var(--background)] rounded-xl p-2 text-[var(--muted-foreground)]">${escapeHtml(wk.notes)}</div>` : ''}
@@ -887,12 +968,16 @@
           `⭐ *مركز آفاق (AFAQ) — تقرير لوحة النجوم*\n👦 البطل: *${p.name}*`,
           `📅 أسبوع ${w.number} (${w.startDate}${w.endDate ? ' ← ' + w.endDate : ''})`,
           `🗣️ حرف الأسبوع: (${w.targetSound})`,
-          `🏆 المجموع: *${total} / 35 نجمة* (${badge.label})`,
+          `🏆 المجموع: *${total} / 35 نجمة* (${badge.label})${countMisses(w) > 0 ? ` | ✗ لم يُنجز: *${countMisses(w)}*` : ''}`,
           '',
           ...GOALS.map(g => {
-            let c = 0;
-            for (let d = 0; d < 7; d++) if (w.stars[`${g.id}_${d}`]) c++;
-            return `• ${goalTitle(g, w)}: ${c}/7`;
+            let c = 0, m = 0;
+            for (let d = 0; d < 7; d++) {
+              const st = getStatus(w, `${g.id}_${d}`);
+              if (st === 'star') c++;
+              else if (st === 'miss') m++;
+            }
+            return `• ${goalTitle(g, w)}: ⭐ ${c}/7${m > 0 ? ` | ✗ ${m}` : ''}`;
           })
         ];
         if (w.notes && w.notes.trim()) {
@@ -915,9 +1000,11 @@
         const w = getActiveWeek();
         const total = countStars(w);
         const rows = GOALS.map(g => {
-          const cells = DAY_NAMES.map((_, d) =>
-            `<td style="border:1px solid #cbd5e1;text-align:center;padding:8px;font-size:16px;">${w.stars[`${g.id}_${d}`] ? '⭐' : ''}</td>`
-          ).join('');
+          const cells = DAY_NAMES.map((_, d) => {
+            const st = getStatus(w, `${g.id}_${d}`);
+            const sym = st === 'star' ? '⭐' : (st === 'miss' ? '<span style="color:#dc2626;font-weight:800;">✗</span>' : '');
+            return `<td style="border:1px solid #cbd5e1;text-align:center;padding:8px;font-size:16px;">${sym}</td>`;
+          }).join('');
           return `<tr><td style="border:1px solid #cbd5e1;padding:8px;font-weight:700;font-size:13px;">${escapeHtml(goalTitle(g, w))}</td>${cells}</tr>`;
         }).join('');
 
@@ -930,7 +1017,7 @@
                 <h1 style="margin:2px 0 0;font-size:21px;color:#007838;">لوحة نجوم البطل — ${escapeHtml(p.name)}</h1>
               </div>
             </div>
-            <p style="margin:0 0 14px;color:#475569;font-size:13px;">أسبوع ${w.number} (${escapeHtml(w.startDate)}) • حرف الأسبوع: (${escapeHtml(w.targetSound)}) • المجموع: <strong>${total}/35 نجمة</strong></p>
+            <p style="margin:0 0 14px;color:#475569;font-size:13px;">أسبوع ${w.number} (${escapeHtml(w.startDate)}) • حرف الأسبوع: (${escapeHtml(w.targetSound)}) • المجموع: <strong>${total}/35 نجمة</strong>${countMisses(w) > 0 ? ` • لم يُنجز: <strong style="color:#dc2626;">${countMisses(w)}</strong>` : ''} • <span style="color:#64748b;">(⭐ أنجز | ✗ لم يُنجز)</span></p>
             <table style="width:100%;border-collapse:collapse;">
               <thead>
                 <tr style="background:#eaf5ee;color:#007838;">
